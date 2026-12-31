@@ -991,8 +991,36 @@
     }
   }
 
-  async function downloadHls(url, filenameBase) {
+  function isMasterPlaylist(text) {
+    return /^#EXT-X-STREAM-INF:/m.test(text);
+  }
+
+  // Players load the master playlist first and then its video and audio playlists, so the
+  // newest captured playlist is usually one stream only. Map it back to the master that lists it.
+  function masterPlaylistUrlFor(url) {
+    const withoutQuery = (value, base) => {
+      try {
+        const parsed = new URL(value, base);
+        return `${parsed.origin}${parsed.pathname}`;
+      } catch {
+        return "";
+      }
+    };
+    const wanted = withoutQuery(url);
+    const master = [...state.pageHlsResponses].reverse().find((entry) => {
+      if (!isMasterPlaylist(entry.text)) return false;
+      const references = entry.text.split(/\r?\n/).map((line) => {
+        const value = line.trim();
+        return value.startsWith("#") ? value.match(/URI="([^"]+)"/)?.[1] : value;
+      });
+      return references.some((reference) => reference && withoutQuery(reference, entry.url) === wanted);
+    });
+    return master ? master.requestedUrl : url;
+  }
+
+  async function downloadHls(capturedUrl, filenameBase) {
     progress("video", { message: "Opening the authorized HLS lesson stream...", completed: 2, total: 100 });
+    const url = masterPlaylistUrlFor(capturedUrl);
     const toolkit = await loadMediaToolkit();
     const safeFetch = createSafeHlsFetch(url);
     const source = new toolkit.UrlSource(url, {
@@ -1029,6 +1057,13 @@
       const audioTracks = await input.getAudioTracks();
       const selectedAudio =
         (await selectedVideo.getPrimaryPairableAudioTrack().catch(() => null)) || audioTracks[0] || null;
+
+      const cachedPlaylist = cachedHlsResponse(url);
+      if (!selectedAudio && !(cachedPlaylist && isMasterPlaylist(cachedPlaylist.text))) {
+        throw new Error(
+          "Only a video stream without sound was captured. Reload the lesson, play it for a few seconds, then click Refresh and try again."
+        );
+      }
 
       progress("video", {
         message: `Preparing ${scoredVideoTracks[0].height || "best"}p video${selectedAudio ? " with audio" : ""}...`,
